@@ -114,13 +114,8 @@ export async function runReport(kind: Report["kind"], opts: { videoId?: string; 
     ? SYSTEM + " You explain slow video performance honestly. Never claim a shadow ban or a platform penalty without data."
     : SYSTEM;
 
-  let res;
-  try {
-    res = await geminiGenerate({ system, prompt: `${ask[kind]}\n\nDATA:\n${summary}`, model: opts.model || process.env.GEMINI_MODEL_ADVICE || "gemini-3.8-flash", mockFallback: mockReport(kind, summary, video), maxTokens: 1600 });
-  } catch (e) {
-    // If Gemini fails, surface the error instead of saving a fake report.
-    throw e;
-  }
+  // If Gemini fails, the error propagates and no fake report is saved.
+  const res = await geminiGenerate({ system, prompt: `${ask[kind]}\n\nDATA:\n${summary}`, model: opts.model || process.env.GEMINI_MODEL_ADVICE || "gemini-3.8-flash", mockFallback: mockReport(kind, summary, video), maxTokens: 1600 });
 
   const titles: Record<Report["kind"], string> = {
     advice: "Account advice", audience: "Audience summary", ideas: "Content ideas",

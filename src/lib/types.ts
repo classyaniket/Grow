@@ -1,6 +1,6 @@
 export type Platform = "youtube" | "instagram";
 export type PostStatus = "scheduled" | "working" | "posted" | "failed" | "cancelled";
-export const MAX_ACCOUNTS_PER_PLATFORM = 2;
+export const MAX_ACCOUNTS_PER_PLATFORM = 3;
 export const MAX_VIDEO_MB = 100;
 export const VIDEO_TTL_DAYS = 3;
 export interface Account {
@@ -117,6 +117,16 @@ export interface CommentRow {
   hidden_at: string | null;
   hide_reason: string | null;
   moderated_at: string | null;
+}
+export interface PostAttempt {
+  id: string;
+  post_id: string;
+  attempt: number;
+  started_at: string;
+  finished_at: string | null;
+  status: "running" | "ok" | "error" | "skipped";
+  message: string;
+  error: string | null;
 }
 export interface Report {
   id: string;

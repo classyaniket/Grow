@@ -52,3 +52,19 @@ export function Seg<T extends string>({ options, value, onChange }: { options: {
 export function Empty({ children }: { children: ReactNode }) {
   return <p className="muted" style={{ padding: "6px 0" }}>{children}</p>;
 }
+
+/** Shimmering placeholder shown while data is loading. */
+export function Skeleton({ style, className = "" }: { style?: React.CSSProperties; className?: string }) {
+  return <div className={`skeleton ${className}`} style={style} aria-hidden="true" />;
+}
+
+/** A clear empty-state block with an optional icon and hint. */
+export function EmptyState({ icon, title, hint }: { icon?: string; title: string; hint?: string }) {
+  return (
+    <div className="empty-state">
+      {icon && <span className="ico" aria-hidden="true">{icon}</span>}
+      <div style={{ fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>{title}</div>
+      {hint && <div className="hint">{hint}</div>}
+    </div>
+  );
+}

@@ -2,9 +2,11 @@ import { Pool } from "pg";
 import { SCHEMA_SQL } from "./schema";
 import type { Repo } from "./repo";
 import type {
-  Account, AccountStat, CommentRow, DmEntry, DmEvent, DmFlow, DmMessage, Heartbeat, Post, Report,
+  Account, AccountStat, CommentRow, DmEntry, DmEvent, DmFlow, DmMessage, Heartbeat, Post, PostAttempt, Report,
   Run, UploadSession, Video, VideoStat,
 } from "./types";
+import { MAX_ACCOUNTS_PER_PLATFORM, type Platform } from "./types";
+import { AccountLimitError } from "./accounts";
 
 const g = globalThis as unknown as { __chPool?: Pool; __chSchema?: Promise<void> };
 
@@ -83,12 +85,49 @@ export class PgRepo implements Repo {
     const r = await this.q("SELECT * FROM accounts WHERE provider=$1 AND platform_id=$2", [provider, platformId]);
     return r[0] ? this.mapAccount(r[0]) : null;
   }
+  /**
+   * Add an account with a server-enforced, race-safe per-platform limit.
+   *
+   * A transaction takes a per-platform advisory lock (pg_advisory_xact_lock),
+   * which auto-releases on commit/rollback. The lock serializes concurrent
+   * adds for the same platform, so two OAuth callbacks racing to add a 4th
+   * account cannot both pass the count check. The count check and the INSERT
+   * happen inside the same transaction against the locked row set, making the
+   * limit authoritative. Throws AccountLimitError when the cap is reached.
+   */
   async addAccount(a: Account): Promise<void> {
-    await this.q(
-      `INSERT INTO accounts(id,provider,platform_id,handle,name,color,access_token_enc,refresh_token_enc,expires_at,scopes,status,detail,connected_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-      [a.id, a.provider, a.platform_id, a.handle, a.name, a.color, a.access_token_enc, a.refresh_token_enc, a.expires_at, a.scopes, a.status, a.detail, a.connected_at],
-    );
+    const client = await pool().connect();
+    try {
+      await client.query("BEGIN");
+      // Key the advisory lock on the provider name so youtube/instagram are independent.
+      await client.query("SELECT pg_advisory_xact_lock($1)", [this.platformLockKey(a.provider)]);
+      const countRows = await client.query(
+        "SELECT COUNT(*)::int AS n FROM accounts WHERE provider=$1 AND status='connected'",
+        [a.provider],
+      );
+      const connected = countRows.rows[0]?.n ?? 0;
+      if (connected >= MAX_ACCOUNTS_PER_PLATFORM) {
+        await client.query("ROLLBACK");
+        throw new AccountLimitError(a.provider);
+      }
+      await client.query(
+        `INSERT INTO accounts(id,provider,platform_id,handle,name,color,access_token_enc,refresh_token_enc,expires_at,scopes,status,detail,connected_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+        [a.id, a.provider, a.platform_id, a.handle, a.name, a.color, a.access_token_enc, a.refresh_token_enc, a.expires_at, a.scopes, a.status, a.detail, a.connected_at],
+      );
+      await client.query("COMMIT");
+    } catch (e) {
+      // Ensure the transaction is released if an unexpected error occurs mid-block.
+      try { await client.query("ROLLBACK"); } catch { /* already rolled back */ }
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Deterministic advisory-lock key for a platform (stable across processes). */
+  private platformLockKey(platform: Platform): number {
+    return platform === "youtube" ? 7_301_001 : 7_301_002;
   }
   async updateAccount(id: string, patch: Partial<Account>): Promise<void> {
     await this.runUpdate("accounts", id, patch, ACCOUNT_COLS);
@@ -142,6 +181,30 @@ export class PgRepo implements Repo {
   }
   async updatePost(id: string, patch: Partial<Post>): Promise<void> {
     await this.runUpdate("posts", id, patch, Object.keys(POST_COLS), ["meta"]);
+  }
+  private mapPostAttempt(x: Record<string, unknown>): PostAttempt {
+    return {
+      ...(x as unknown as PostAttempt),
+      started_at: iso(x.started_at)!,
+      finished_at: iso(x.finished_at),
+    };
+  }
+  async addPostAttempt(a: PostAttempt): Promise<void> {
+    await this.q(
+      `INSERT INTO post_attempts(id,post_id,attempt,started_at,finished_at,status,message,error)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [a.id, a.post_id, a.attempt, a.started_at, a.finished_at, a.status, a.message, a.error],
+    );
+  }
+  async finishPostAttempt(id: string, patch: Partial<PostAttempt>): Promise<void> {
+    await this.runUpdate("post_attempts", id, patch, ["finished_at", "status", "message", "error"]);
+  }
+  async listPostAttempts(postId: string, limit = 50): Promise<PostAttempt[]> {
+    const r = await this.q(
+      "SELECT * FROM post_attempts WHERE post_id=$1 ORDER BY attempt DESC LIMIT $2",
+      [postId, limit],
+    );
+    return r.map((x) => this.mapPostAttempt(x));
   }
   async claimDuePosts(nowIso: string, limit: number): Promise<Post[]> {
     const r = await this.q(
@@ -240,10 +303,17 @@ export class PgRepo implements Repo {
       [s.account_id, s.platform, s.day, s.followers, s.views, s.likes, s.comments, s.media_count, s.fetched_at],
     );
   }
-  async listAccountStats(accountId?: string, limit = 60): Promise<AccountStat[]> {
-    const r = accountId
-      ? await this.q("SELECT account_id,platform,day::text AS day,followers,views,likes,comments,media_count,fetched_at FROM account_stats WHERE account_id=$1 ORDER BY day DESC LIMIT $2", [accountId, limit])
-      : await this.q("SELECT account_id,platform,day::text AS day,followers,views,likes,comments,media_count,fetched_at FROM account_stats ORDER BY day DESC LIMIT $1", [limit]);
+  async listAccountStats(accountId?: string, limit = 60, platform?: string): Promise<AccountStat[]> {
+    const params: unknown[] = [];
+    const where: string[] = [];
+    if (accountId) { params.push(accountId); where.push(`account_id=$${params.length}`); }
+    if (platform) { params.push(platform); where.push(`platform=$${params.length}`); }
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    params.push(limit);
+    const r = await this.q(
+      `SELECT account_id,platform,day::text AS day,followers,views,likes,comments,media_count,fetched_at FROM account_stats ${whereSql} ORDER BY day DESC LIMIT $${params.length}`,
+      params,
+    );
     return r.map((x) => ({
       ...(x as unknown as AccountStat),
       followers: x.followers == null ? null : Number(x.followers), views: x.views == null ? null : Number(x.views),

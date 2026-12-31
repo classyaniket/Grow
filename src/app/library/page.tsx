@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { AppShell, useApp } from "@/components/AppShell";
-import { Btn, Card, Empty, Field, Pill } from "@/components/ui";
+import { Btn, Card, Empty, Field, Pill, Skeleton } from "@/components/ui";
 import { fmtDateTime, POST_STATUS_LABEL, timeAgo } from "@/lib/format";
 
 const MAX_MB = 100;
@@ -131,14 +131,20 @@ export default function LibraryPage() {
       </Card>
 
       <Card title={`Videos (${videos.filter((v) => v.status !== "deleted").length})`}>
-        {videos.length === 0 && <Empty>No videos yet. Upload one above.</Empty>}
+        {!state && (
+          <div className="stack">
+            <Skeleton style={{ height: 60 }} />
+            <Skeleton style={{ height: 60 }} />
+            <Skeleton style={{ height: 60 }} />
+          </div>
+        )}
+        {state && videos.length === 0 && <Empty>No videos yet. Upload one above.</Empty>}
         {videos.map((v: any) => (
           <div className="list-item" key={v.id}>
             <div className="row between">
               <div className="row" style={{ alignItems: "flex-start" }}>
                 {v.status !== "deleted" && posters[v.id] && (
                   // Poster picture only. The app never loads the video file for playback.
-                  // eslint-disable-next-line @next/next/no-img-element
                   <img src={posters[v.id]} alt="" width={54} height={72} style={{ borderRadius: 8, objectFit: "cover", background: "#1a1d24", flex: "0 0 auto" }} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
                 )}
                 <div className="grow">

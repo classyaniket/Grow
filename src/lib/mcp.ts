@@ -13,6 +13,7 @@ import { createUploadToken, getUploadToken, tokenExpired } from "./uploadToken";
 import { checkVideoSize, destroyVideo, mockSecureUrl, uploadFromUrl } from "./cloudinary";
 import { replyOldComments, runModeration, suggestCaption } from "./assist";
 import { getOldReplyCount, getSettings } from "./settings";
+import { ytToken, listOwnChannels, listOwnVideos, getVideo, updateVideoSnippet, setThumbnail } from "./youtube";
 import { MAX_VIDEO_MB, type Account, type DmFlow, type Platform, type Video } from "./types";
 
 export interface McpTool {
@@ -30,7 +31,7 @@ const strArr = (description: string) => ({ type: "array", items: { type: "string
 export const TOOLS: McpTool[] = [
   { name: "health_check", description: "Answer three plain questions from stored logs and heartbeats: did the scheduler run, did posting work, did DM automation work. Each answer has the last time it worked and the reason if it did not. Shows a failed public comment reply with its reason. Call this first when asked if automation is working.", inputSchema: S() },
   { name: "get_dm_automation_health", description: "DM automation health only: last webhook, last DM success and failure, last public comment reply success and failure, enabled flows, entries waiting for a follow check or follow-up.", inputSchema: S() },
-  { name: "list_accounts", description: "List the connected accounts (up to 2 YouTube and 2 Instagram). Use the account id or handle when posting or when creating a DM flow.", inputSchema: S() },
+  { name: "list_accounts", description: "List the connected accounts (up to 3 YouTube and 3 Instagram). Use the account id or handle when posting or when creating a DM flow.", inputSchema: S() },
 
   // ----- the upload loop: request link -> owner uploads on phone -> check_upload -> post -----
   { name: "request_upload_link", description: "Start the upload loop. Returns a short single-use upload link (valid 30 minutes) that opens the app's upload page on the owner's phone. The owner uploads the video there (the file goes straight to Cloudinary and must be 100 MB or less), then says it is done. After that call check_upload.", inputSchema: S({ note: str("Optional note shown on the upload page, for example the reel title") }) },
@@ -87,6 +88,13 @@ export const TOOLS: McpTool[] = [
 
   // ----- stats, comments, moderation, reports -----
   { name: "get_stats", description: "Stats for each connected account and for each video, from stored daily snapshots. Optional filters: video_id, platform, account.", inputSchema: S({ video_id: str("Optional video id"), platform: str("youtube or instagram (optional)"), account: str("Account id or handle (optional)") }) },
+  { name: "get_data_summary", description: "Return a compact raw summary of the owner's stored account stats, per-video stats and recent comments. Use this as context before running an analysis or answering a data question. No AI call is made.", inputSchema: S() },
+  // ----- YouTube video metadata (Phase 11) -----
+  { name: "list_youtube_channels", description: "List the YouTube channels owned by the connected YouTube account. Returns each channel's id, title, handle and description. Use the channel id when the owner asks about a specific channel.", inputSchema: S({ account: str("Account id or handle (optional; the only connected YouTube account is used when there is just one)") }) },
+  { name: "list_my_youtube_videos", description: "List the videos uploaded by the connected YouTube account, newest first, with id, title, description, tags, category and publish time. Cap at 50 by default; pass limit for fewer.", inputSchema: S({ account: str("Account id or handle (optional)"), limit: num("Max videos (default 50, max 50)") }) },
+  { name: "get_youtube_video", description: "Read one YouTube video by id: its full snippet (title, description, tags, category, languages) and statistics (views, likes, comments). Use this before editing so you know what will be preserved.", inputSchema: S({ video_id: str("The YouTube video id"), account: str("Account id or handle (optional)") }, ["video_id"]) },
+  { name: "update_youtube_video_metadata", description: "Update a YouTube video's metadata. Change title only, description only, or both. Tags may also be set. Every snippet field you do not send is preserved exactly. Call get_youtube_video first to see the current values.", inputSchema: S({ video_id: str("The YouTube video id"), title: str("New title (optional)"), description: str("New description (optional)"), tags: strArr("New tags (optional; replaces the whole tag list)") }, ["video_id"]) },
+  { name: "set_youtube_video_thumbnail", description: "Set the thumbnail for a YouTube video. Pass the image as a base64-encoded JPEG (or a data:image/jpeg;base64,... URL). The image is sent to YouTube and set as the video's thumbnail.", inputSchema: S({ video_id: str("The YouTube video id"), thumbnail_base64: str("Base64-encoded JPEG image (or a data:image/jpeg;base64,... URL)") }, ["video_id", "thumbnail_base64"]) },
   { name: "get_comments", description: "Recent stored comments on the owner's posts, with hidden/replied state.", inputSchema: S({ platform: str("youtube or instagram (optional)"), account: str("Account id or handle (optional)"), limit: num("Max rows (default 40)") }) },
   { name: "run_moderation", description: "Check new comments now: hide spam/abuse flagged by Gemini and comments with the owner's banned words. Logs every hide. Undo one hide in the app.", inputSchema: S() },
   { name: "reply_old_comments", description: "Reply once to comments older than 7 days that have no reply yet, in the owner's voice, up to the daily cap (default 20). Works on Instagram and YouTube comments of connected accounts.", inputSchema: S({ limit: num("How many to try in this run (default 8, max 20)") }) },
@@ -126,7 +134,15 @@ function videoLine(v: Video): string {
   return `${v.id} | "${v.title}" | ${v.status} | ${(v.size_bytes / 1048576).toFixed(1)} MB | public_id ${v.cloudinary_public_id || "(none)"} | created ${v.created_at}${v.deleted_at ? ` | file deleted ${v.deleted_at}` : ""}`;
 }
 
-async function resolveAccount(a: Record<string, unknown>, platform: Platform, accounts: Account[], specificKey?: string): Promise<Account> {
+/**
+ * Resolve the account an MCP tool call targets. Never silently default to the
+ * first account when more than one is connected for the platform — that would
+ * let Claude edit/post to an arbitrary account. Require an explicit selection
+ * (id/handle/name) when the choice is ambiguous.
+ */
+export async function resolveAccountForTool(
+  a: Record<string, unknown>, platform: Platform, accounts: Account[], specificKey?: string,
+): Promise<Account> {
   const raw = (specificKey && a[specificKey] !== undefined ? String(a[specificKey]) : a.account !== undefined ? String(a.account) : "").trim().toLowerCase();
   const usable = accounts.filter((x) => x.provider === platform && x.status === "connected");
   if (raw) {
@@ -140,8 +156,14 @@ async function resolveAccount(a: Record<string, unknown>, platform: Platform, ac
   }
   if (usable.length === 0) throw new Error(`No ${platform} account is connected. Connect one in the app first (More → Connections).`);
   if (usable.length === 1) return usable[0];
-  return usable[0];
+  const listed = usable.map((x) => `${x.name} (${x.handle}, id ${x.id})`).join("; ");
+  throw new Error(
+    `More than one ${platform} account is connected (${listed}). Specify which one with the account id or handle.`,
+  );
 }
+
+// Backwards-compatible internal alias used by execute().
+const resolveAccount = resolveAccountForTool;
 
 async function execute(name: string, a: Record<string, unknown>): Promise<string> {
   const repo = await getRepo();
@@ -169,7 +191,7 @@ async function execute(name: string, a: Record<string, unknown>): Promise<string
     }
     case "list_accounts": {
       const accounts = await repo.listAccounts();
-      if (!accounts.length) return "No accounts connected. Connect up to 2 YouTube and 2 Instagram accounts in the app (More → Connections).";
+      if (!accounts.length) return "No accounts connected. Connect up to 3 YouTube and 3 Instagram accounts in the app (More → Connections).";
       return accounts.map(accountLine).join("\n");
     }
     case "request_upload_link": {
@@ -431,7 +453,9 @@ async function execute(name: string, a: Record<string, unknown>): Promise<string
       if (rawAcc && !acc) throw new Error(`No account matches "${rawAcc}". Call list_accounts.`);
       const vids = await repo.listVideos();
       const vstats = (await repo.listVideoStats({ videoId: videoId || undefined, platform: platform || undefined, accountId: acc?.id, limit: 400 }));
-      const astats = acc ? await repo.listAccountStats(acc.id, 14) : await repo.listAccountStats(platform || undefined, 28);
+      const astats = acc
+        ? await repo.listAccountStats(acc.id, 14)
+        : await repo.listAccountStats(undefined, 28, platform || undefined);
       const latest = new Map<string, typeof vstats[number]>();
       for (const x of vstats) { const k = `${x.video_id}|${x.platform}|${x.account_id}`; if (!latest.has(k)) latest.set(k, x); }
       const lines: string[] = [];
@@ -445,6 +469,65 @@ async function execute(name: string, a: Record<string, unknown>): Promise<string
         lines.push(`- "${v?.title || x.video_id}" (${x.video_id}) on ${x.platform} / ${accountLabel(accounts, x.account_id)}: views=${x.views} likes=${x.likes} comments=${x.comments} shares=${x.shares} saves=${x.saves ?? "n/a"} reach=${x.reach ?? "n/a"} avg_view_pct=${x.avg_view_pct ?? "n/a"}`);
       }
       return lines.join("\n");
+    }
+    case "list_youtube_channels": {
+      const accounts = await repo.listAccounts();
+      const acc = await resolveAccountForTool(a, "youtube", accounts, "account");
+      const token = await ytToken(acc.id);
+      const channels = await listOwnChannels(token);
+      if (!channels.length) return "No YouTube channels found for this account.";
+      return channels.map((c) => `- ${c.title} (id ${c.id}, handle ${c.handle || "n/a"})${c.description ? `\n  ${c.description.slice(0, 160)}` : ""}`).join("\n");
+    }
+    case "list_my_youtube_videos": {
+      const accounts = await repo.listAccounts();
+      const acc = await resolveAccountForTool(a, "youtube", accounts, "account");
+      const token = await ytToken(acc.id);
+      const limit = Math.min(Math.max(n("limit", 50), 1), 50);
+      const videos = await listOwnVideos(token, limit);
+      if (!videos.length) return "No videos found on this YouTube account.";
+      return videos.map((v) => `- ${v.title} (id ${v.id}, ${v.published_at.slice(0, 10)})\n  tags: ${v.tags.join(", ") || "none"}; category: ${v.category_id || "n/a"}\n  ${v.description.slice(0, 120).replace(/\n/g, " ")}`).join("\n");
+    }
+    case "get_youtube_video": {
+      const accounts = await repo.listAccounts();
+      const acc = await resolveAccountForTool(a, "youtube", accounts, "account");
+      const token = await ytToken(acc.id);
+      const v = await getVideo(token, s("video_id"));
+      const stats = Object.entries(v.statistics).map(([k, val]) => `${k}=${val}`).join(", ");
+      return [
+        `Video ${v.id}:`,
+        `title: ${v.snippet.title ?? "(none)"}`,
+        `description: ${(v.snippet.description || "(none)").slice(0, 400)}`,
+        `tags: ${(v.snippet.tags || []).join(", ") || "none"}`,
+        `category: ${v.snippet.categoryId || "n/a"}`,
+        stats ? `statistics: ${stats}` : "",
+      ].filter(Boolean).join("\n");
+    }
+    case "update_youtube_video_metadata": {
+      const accounts = await repo.listAccounts();
+      const acc = await resolveAccountForTool(a, "youtube", accounts, "account");
+      const token = await ytToken(acc.id);
+      const title = s("title");
+      const description = s("description");
+      const tagsRaw = a.tags;
+      const tags = Array.isArray(tagsRaw) ? tagsRaw.map(String) : undefined;
+      if (!title && !description && !tags) {
+        throw new Error("Nothing to update: provide a title, description or tags.");
+      }
+      const updated = await updateVideoSnippet(token, s("video_id"), {
+        ...(title ? { title } : {}),
+        ...(description ? { description } : {}),
+        ...(tags ? { tags } : {}),
+      });
+      return `Updated video ${s("video_id")}.\nNew snippet: title="${updated.title ?? "(unchanged)"}" description="${(updated.description || "(unchanged)").slice(0, 80)}..." tags=[${(updated.tags || []).join(", ") || "unchanged"}]`;
+    }
+    case "set_youtube_video_thumbnail": {
+      const accounts = await repo.listAccounts();
+      const acc = await resolveAccountForTool(a, "youtube", accounts, "account");
+      const token = await ytToken(acc.id);
+      const data = s("thumbnail_base64");
+      if (!data) throw new Error("Provide the thumbnail as base64 (thumbnail_base64).");
+      await setThumbnail(token, s("video_id"), data);
+      return `Thumbnail set for video ${s("video_id")}.`;
     }
     case "get_comments": {
       const accounts = await repo.listAccounts();

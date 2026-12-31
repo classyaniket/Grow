@@ -5,7 +5,7 @@ import { ytChannel, ytExchangeCode } from "@/lib/youtube";
 import { igExchangeCode, igMe } from "@/lib/instagram";
 import { appUrl } from "@/lib/api";
 import { defaultAccountName, nextAccountColor } from "@/lib/accounts";
-import { MAX_ACCOUNTS_PER_PLATFORM, type Account } from "@/lib/types";
+import type { Account } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -51,10 +51,9 @@ export async function GET(req: Request) {
         });
         return;
       }
-      const connected = accounts.filter((a) => a.provider === provider && a.status === "connected");
-      if (connected.length >= MAX_ACCOUNTS_PER_PLATFORM) {
-        throw new Error(`You already have ${MAX_ACCOUNTS_PER_PLATFORM} connected ${provider === "youtube" ? "YouTube" : "Instagram"} accounts. Disconnect one in More, then connect this one.`);
-      }
+      // The per-platform limit is enforced atomically by repo.addAccount
+      // (advisory-locked transaction), so concurrent OAuth callbacks cannot
+      // exceed the cap. No pre-check needed here; addAccount is authoritative.
       const count = accounts.filter((a) => a.provider === provider).length;
       const acc: Account = {
         id: `a_${provider === "youtube" ? "yt" : "ig"}_${platformId.replace(/[^a-z0-9]/gi, "").slice(-8) || Date.now().toString(36)}`,
@@ -77,6 +76,7 @@ export async function GET(req: Request) {
     }
     return back(`connected=${provider}`);
   } catch (e) {
+    // AccountLimitError from the atomic guard: surface the limit message.
     return back(`connect_error=${encodeURIComponent(e instanceof Error ? e.message : String(e))}`);
   }
 }

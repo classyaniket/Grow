@@ -265,6 +265,43 @@ To add a video that already has a public link, say: **"Add this video from this 
 
 ---
 
+## Part I-3. Edit YouTube video metadata and thumbnails through Claude
+
+You can ask Claude to change the title, description, tags or thumbnail of a video **you already uploaded** on your connected YouTube account. Claude edits only the fields you name; everything else on the video is left exactly as it was.
+
+**Step 66a. Screen: Claude chat (list your videos)**
+Type: **"List the videos on my YouTube channel."** Claude calls `list_my_youtube_videos` and shows each video's id, title and publish date. If you have more than one YouTube account connected, Claude will ask which one to use — tell it.
+
+**Step 66b. Screen: Claude chat (read one video)**
+Type: **"Show me the details of video <id>."** Claude calls `get_youtube_video` and reads the current title, description, tags, category and view count. Claude uses this to know what exists before changing anything.
+
+**Step 66c. Screen: Claude chat (change the title only)**
+Type: **"Change the title of video <id> to \"New title\"."** Claude calls `update_youtube_video_metadata` with only the title. The description, tags and every other field stay exactly as they were.
+
+**Step 66d. Screen: Claude chat (change the description only)**
+Type: **"Change the description of video <id> to \"New description\"."** Claude calls `update_youtube_video_metadata` with only the description. The title, tags and every other field stay as they were.
+
+**Step 66e. Screen: Claude chat (change title and description together)**
+Type: **"Change the title and description of video <id> to \"New title\" and \"New description\"."** Claude sends both fields. Tags and everything else stay unchanged.
+
+**Step 66f. Screen: Claude chat (set a thumbnail)**
+Type: **"Set the thumbnail of video <id> to this image."** and paste or provide the image. Claude calls `set_youtube_video_thumbnail` with the image as base64. YouTube replaces the video's thumbnail with the image you give.
+
+**What is preserved (important)**
+
+- When you change only the title, the description, tags, category and languages are left exactly as YouTube has them.
+- When you change only the description, the title, tags and category are left exactly as they were.
+- Tags are only touched if you ask to set them; otherwise the existing tag list is preserved.
+- These tools edit only **your own** videos on a **connected** YouTube account. The app never edits a video that belongs to someone else, and never edits a video on an account that is not connected.
+
+**Limits to know**
+
+- YouTube Data API v3: editing a video's snippet costs **1 quota unit** per call. The daily quota is 10,000 units, so editing metadata is cheap.
+- Setting a thumbnail also costs **1 unit**.
+- Titles are limited to 100 characters; descriptions to 5,000 characters; tags to 50 items, each 64 characters or less.
+
+---
+
 ## Part K. Comment auto-reply, owner voice and moderation
 
 **Step 66. Screen: your app → More → Owner voice and comments**

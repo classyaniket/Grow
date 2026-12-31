@@ -40,7 +40,6 @@ export default function UploadPage() {
     setToken(t);
     if (!t) { setInfo({ phase: "bad", reason: "No upload token in the link. Ask Claude for a new upload link." }); return; }
     loadToken(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function pickFile(f: File | null) {

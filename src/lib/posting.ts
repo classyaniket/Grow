@@ -9,14 +9,50 @@ import { VIDEO_TTL_DAYS, type Post, type Video } from "./types";
 const nowIso = () => new Date().toISOString();
 const CHUNK = Number(process.env.YT_CHUNK_BYTES || 8 * 1024 * 1024);
 
-async function postFail(post: Post, error: string): Promise<void> {
+/** Grace window so a time that is "just now" is not rejected by clock jitter. */
+const SCHEDULING_GRACE_MS = 60_000;
+
+/** Bounded exponential backoff for post retries. */
+export const ATTEMPT_BASE_MS = 60_000; // first retry after ~1 minute
+export const ATTEMPT_MAX_MS = 15 * 60_000; // cap at 15 minutes
+export const MAX_POST_ATTEMPTS = 4; // after this many attempts, mark the post failed
+
+/**
+ * Compute the next retry delay with "full jitter": uniform in
+ * [exponential/2, exponential], capped at ATTEMPT_MAX_MS. Full jitter avoids
+ * the thundering-herd of synchronized retries and is bounded so a post can
+ * never wait longer than ATTEMPT_MAX_MS before its next attempt.
+ *
+ * `attempt` is the attempt number that just failed (1-based). `jitter` is an
+ * injected random value in [0, 1) for deterministic tests; omit for production.
+ */
+export function computeBackoffDelay(attempt: number, jitter: number): number {
+  const safeAttempt = Math.max(1, Math.floor(attempt));
+  const exponential = Math.min(ATTEMPT_BASE_MS * 2 ** (safeAttempt - 1), ATTEMPT_MAX_MS);
+  const safeJitter = Math.min(Math.max(jitter, 0), 1);
+  return Math.round(exponential / 2 + exponential * safeJitter / 2);
+}
+
+/**
+ * Validate a scheduled time is a real date in the near future. Used by both the
+ * schedule and reschedule actions so a post can never be scheduled into the past.
+ */
+export function validateScheduledTime(iso: string, nowMs = Date.now()): void {
+  if (!iso) throw new Error("Pick a valid date and time.");
+  const ms = new Date(iso).getTime();
+  if (isNaN(ms)) throw new Error("Pick a valid date and time.");
+  if (ms < nowMs - SCHEDULING_GRACE_MS) throw new Error("That time is in the past. Pick a future time, or use Post now.");
+}
+
+export async function postFail(post: Post, error: string): Promise<void> {
   const repo = await getRepo();
   const attempts = post.attempts + 1;
-  const delays = [1, 5, 15];
-  if (attempts >= 4) {
+  if (attempts >= MAX_POST_ATTEMPTS) {
     await repo.updatePost(post.id, { status: "failed", attempts, last_error: error, next_try_at: null, updated_at: nowIso() });
   } else {
-    const next = new Date(Date.now() + delays[Math.max(0, attempts - 1)] * 60_000).toISOString();
+    // Bounded exponential backoff with full jitter; never longer than ATTEMPT_MAX_MS.
+    const delay = computeBackoffDelay(attempts, Math.random());
+    const next = new Date(Date.now() + delay).toISOString();
     await repo.updatePost(post.id, { status: "scheduled", attempts, last_error: error, next_try_at: next, updated_at: nowIso() });
   }
 }
@@ -130,7 +166,11 @@ async function stepInstagram(post: Post, video: Video): Promise<string> {
   return `Instagram is still processing the video (${st.status}). The app checks again in 2 minutes.`;
 }
 
-/** Process posts that are due. One short step per post per call. Safe to call often. */
+/**
+ * Process posts that are due. One short step per post per call. Safe to call
+ * often. Each attempt is recorded in post_attempts (start on claim, finish with
+ * the result) so the scheduler's work is observable and resumable.
+ */
 export async function runDuePosts(trigger: string, limit = 3): Promise<string> {
   const repo = await getRepo();
   await repo.releaseStuckPosts(new Date(Date.now() - 10 * 60_000).toISOString());
@@ -139,21 +179,31 @@ export async function runDuePosts(trigger: string, limit = 3): Promise<string> {
   const notes: string[] = [];
   for (const post of due) {
     const kind = `post:${post.platform}`;
+    // Record the attempt start (attempt = current attempts + 1, the one just made).
+    const attemptNo = post.attempts + 1;
+    const attemptId = crypto.randomUUID();
+    await repo.addPostAttempt({ id: attemptId, post_id: post.id, attempt: attemptNo, started_at: nowIso(), finished_at: null, status: "running", message: "", error: null });
     const video = await repo.getVideo(post.video_id);
     const missing = fileMissing(video);
-    if (missing) {
-      await postFail(post, missing);
-      await logStep(kind, trigger, post.id, async () => { throw new Error(missing); });
-      notes.push(`post ${post.id}: file missing`);
-      continue;
-    }
-    const res = await logStep(kind, trigger, post.id, async () => (post.platform === "youtube" ? stepYoutube(post, video!) : stepInstagram(post, video!)));
-    if (!res.ok) {
+    try {
+      if (missing) throw new Error(missing);
+      const res = await logStep(kind, trigger, post.id, async () => (post.platform === "youtube" ? stepYoutube(post, video!) : stepInstagram(post, video!)));
+      if (!res.ok) {
+        const fresh = (await repo.getPost(post.id)) || post;
+        await postFail(fresh, res.error || "Unknown error");
+        await repo.finishPostAttempt(attemptId, { finished_at: nowIso(), status: "error", message: res.error || "Unknown error", error: res.error || "Unknown error" });
+        notes.push(`${post.platform} post failed: ${res.error}`);
+      } else {
+        await repo.finishPostAttempt(attemptId, { finished_at: nowIso(), status: "ok", message: res.message, error: null });
+        notes.push(`${post.platform}: ${res.message}`);
+      }
+    } catch (e) {
+      // File missing or an unexpected throw: record the failure and schedule a retry.
+      const err = errText(e);
       const fresh = (await repo.getPost(post.id)) || post;
-      await postFail(fresh, res.error || "Unknown error");
-      notes.push(`${post.platform} post failed: ${res.error}`);
-    } else {
-      notes.push(`${post.platform}: ${res.message}`);
+      await postFail(fresh, err);
+      await repo.finishPostAttempt(attemptId, { finished_at: nowIso(), status: "error", message: err, error: err });
+      notes.push(`post ${post.id}: ${err}`);
     }
   }
   return notes.join(" | ");
@@ -194,6 +244,9 @@ export async function drivePost(postId: string, trigger: string, maxMs = 45000):
   const video = await repo.getVideo(post.video_id);
   const kind = `post:${post.platform}`;
   const id = await startRun(kind, trigger, post.id);
+  const attemptNo = post.attempts + 1;
+  const attemptId = crypto.randomUUID();
+  await repo.addPostAttempt({ id: attemptId, post_id: postId, attempt: attemptNo, started_at: nowIso(), finished_at: null, status: "running", message: "", error: null });
   const notes: string[] = [];
   try {
     const missing = fileMissing(video);
@@ -210,6 +263,7 @@ export async function drivePost(postId: string, trigger: string, maxMs = 45000):
     const final = (await repo.getPost(postId))!;
     const text = notes.slice(-3).join(" | ") || "Step finished.";
     await finishRun(id, "ok", text);
+    await repo.finishPostAttempt(attemptId, { finished_at: nowIso(), status: final.status === "posted" ? "ok" : "skipped", message: text, error: null });
     if (final.status === "posted") return `Posted. ${notes[notes.length - 1] || text}`;
     return `In progress: ${notes[notes.length - 1] || text}. The scheduler will continue on the next run.`;
   } catch (e) {
@@ -217,6 +271,7 @@ export async function drivePost(postId: string, trigger: string, maxMs = 45000):
     await finishRun(id, "error", "Step failed.", error);
     const fresh = (await repo.getPost(postId)) || post;
     await postFail(fresh, error);
+    await repo.finishPostAttempt(attemptId, { finished_at: nowIso(), status: "error", message: error, error });
     const after = await repo.getPost(postId);
     return `Failed: ${error}${after?.status === "scheduled" ? " A retry is scheduled." : " The post is marked failed. Retry it by hand after you fix the cause."}`;
   }

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { AppShell, useApp } from "@/components/AppShell";
-import { Btn, Card, Empty, Pill, Seg } from "@/components/ui";
+import { Btn, Card, Empty, Pill, Seg, Skeleton } from "@/components/ui";
 import { fmtDateTime, fmtNum, timeAgo } from "@/lib/format";
 
 type Tab = "videos" | "account" | "audience" | "ideas" | "comments";
@@ -82,6 +82,17 @@ export default function StatsPage() {
         </select>
         <Btn small onClick={() => act("/api/sync", {}, "Sync finished.")} disabled={Boolean(busy)}>Sync stats and comments now</Btn>
       </div>
+
+      {!state && (
+        <Card title="Loading stats">
+          <div className="stack">
+            <Skeleton style={{ height: 28, width: "50%", marginBottom: 8 }} />
+            <Skeleton style={{ height: 16, width: "90%", marginBottom: 8 }} />
+            <Skeleton style={{ height: 16, width: "80%", marginBottom: 8 }} />
+            <Skeleton style={{ height: 16, width: "70%" }} />
+          </div>
+        </Card>
+      )}
 
       {tab === "videos" && (
         <>

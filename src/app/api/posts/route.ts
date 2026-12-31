@@ -1,8 +1,9 @@
 import { requireOwner } from "@/lib/auth";
 import { bad, json, readJson } from "@/lib/api";
 import { getRepo } from "@/lib/repo";
-import { createPost, drivePost } from "@/lib/posting";
+import { createPost, drivePost, validateScheduledTime } from "@/lib/posting";
 import { errText } from "@/lib/runs";
+import { assertAccountReadyForPost } from "@/lib/accounts";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -19,12 +20,22 @@ export async function POST(req: Request) {
       const videoId = String(body.videoId || "");
       const platform = body.platform === "instagram" ? "instagram" : "youtube";
       const when = String(body.scheduledAt || "");
-      const whenMs = new Date(when).getTime();
       if (!videoId) return bad("Pick a video.");
-      if (!when || isNaN(whenMs)) return bad("Pick a date and time.");
-      if (whenMs < Date.now() - 60_000) return bad("That time is in the past. Pick a future time, or use Post now.");
+      try {
+        validateScheduledTime(when);
+      } catch (e) {
+        return bad(e instanceof Error ? e.message : "Pick a date and time.");
+      }
+      const whenMs = new Date(when).getTime();
       const accountId = String(body.accountId || "");
       if (!accountId) return bad(`Pick a connected ${platform === "youtube" ? "YouTube" : "Instagram"} account for this post.`);
+      // Server-side ownership/existence/platform check (never trust the client).
+      const account = await repo.getAccount(accountId);
+      try {
+        assertAccountReadyForPost(account, platform);
+      } catch (e) {
+        return bad(e instanceof Error ? e.message : "Pick a connected account.");
+      }
       const post = await createPost({
         videoId, platform, accountId,
         title: body.title !== undefined ? String(body.title).slice(0, 100) : undefined,
@@ -66,8 +77,12 @@ export async function POST(req: Request) {
     return json({ ok: true });
   }
   if (action === "reschedule") {
-    const whenMs = new Date(String(body.scheduledAt || "")).getTime();
-    if (isNaN(whenMs)) return bad("Pick a valid date and time.");
+    try {
+      validateScheduledTime(String(body.scheduledAt || ""));
+    } catch (e) {
+      return bad(e instanceof Error ? e.message : "Pick a valid date and time.");
+    }
+    const whenMs = new Date(String(body.scheduledAt)).getTime();
     await repo.updatePost(id, { status: "scheduled", scheduled_at: new Date(whenMs).toISOString(), next_try_at: new Date(whenMs).toISOString(), updated_at: new Date().toISOString() });
     return json({ ok: true });
   }

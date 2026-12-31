@@ -1,8 +1,10 @@
 import type { Repo } from "./repo";
 import type {
-  Account, AccountStat, CommentRow, DmEntry, DmEvent, DmFlow, DmMessage, Heartbeat, Post, Report,
+  Account, AccountStat, CommentRow, DmEntry, DmEvent, DmFlow, DmMessage, Heartbeat, Post, PostAttempt, Report,
   Run, UploadSession, Video, VideoStat,
 } from "./types";
+import { MAX_ACCOUNTS_PER_PLATFORM } from "./types";
+import { AccountLimitError } from "./accounts";
 
 // In-memory demo data for MOCK_MODE=1. Lives in the server process; resets on restart or via "Reset demo data".
 interface MockState {
@@ -10,6 +12,7 @@ interface MockState {
   accounts: Account[];
   videos: Video[];
   posts: Post[];
+  postAttempts: PostAttempt[];
   sessions: Map<string, UploadSession>;
   runs: Run[];
   heartbeats: Heartbeat[];
@@ -32,7 +35,7 @@ const cldUrl = (id: string) => `https://res.cloudinary.com/demo/video/upload/${i
 
 function seed(): MockState {
   const s: MockState = {
-    kv: new Map(), accounts: [], videos: [], posts: [], sessions: new Map(), runs: [], heartbeats: [],
+    kv: new Map(), accounts: [], videos: [], posts: [], postAttempts: [], sessions: new Map(), runs: [], heartbeats: [],
     videoStats: [], accountStats: [], comments: [], reports: [], flows: [], entries: [], messages: [], events: [],
   };
   s.accounts = [
@@ -189,7 +192,14 @@ export class MockRepo implements Repo {
   async listAccounts() { return [...this.s.accounts].sort((a, b) => a.connected_at.localeCompare(b.connected_at)); }
   async getAccount(id: string) { return this.s.accounts.find((a) => a.id === id) || null; }
   async findAccountByPlatform(provider: string, platformId: string) { return this.s.accounts.find((a) => a.provider === provider && a.platform_id === platformId) || null; }
-  async addAccount(a: Account) { this.s.accounts.push(a); }
+  async addAccount(a: Account) {
+    // Server-enforced limit: reject any add that would exceed the per-platform
+    // cap. Mock mode is single-process, so a plain check is race-free here;
+    // PgRepo enforces the same limit atomically in a transaction.
+    const connected = this.s.accounts.filter((x) => x.provider === a.provider && x.status === "connected");
+    if (connected.length >= MAX_ACCOUNTS_PER_PLATFORM) throw new AccountLimitError(a.provider);
+    this.s.accounts.push(a);
+  }
   async updateAccount(id: string, patch: Partial<Account>) {
     const a = this.s.accounts.find((x) => x.id === id);
     if (a) Object.assign(a, patch);
@@ -210,6 +220,14 @@ export class MockRepo implements Repo {
   async updatePost(id: string, patch: Partial<Post>) {
     const p = this.s.posts.find((x) => x.id === id);
     if (p) Object.assign(p, patch);
+  }
+  async addPostAttempt(a: PostAttempt) { this.s.postAttempts.push(a); }
+  async finishPostAttempt(id: string, patch: Partial<PostAttempt>) {
+    const a = this.s.postAttempts.find((x) => x.id === id);
+    if (a) Object.assign(a, patch);
+  }
+  async listPostAttempts(postId: string, limit = 50) {
+    return this.s.postAttempts.filter((x) => x.post_id === postId).sort((a, b) => b.attempt - a.attempt).slice(0, limit);
   }
   async claimDuePosts(nowIso: string, limit: number) {
     const out: Post[] = [];
@@ -267,8 +285,11 @@ export class MockRepo implements Repo {
     const i = this.s.accountStats.findIndex((x) => x.account_id === a.account_id && x.day === a.day);
     if (i >= 0) this.s.accountStats[i] = a; else this.s.accountStats.push(a);
   }
-  async listAccountStats(accountId?: string, limit = 60) {
-    return this.s.accountStats.filter((x) => !accountId || x.account_id === accountId).sort((a, b) => b.day.localeCompare(a.day)).slice(0, limit);
+  async listAccountStats(accountId?: string, limit = 60, platform?: string) {
+    return this.s.accountStats
+      .filter((x) => (!accountId || x.account_id === accountId) && (!platform || x.platform === platform))
+      .sort((a, b) => b.day.localeCompare(a.day))
+      .slice(0, limit);
   }
 
   async upsertComments(rows: CommentRow[]) {

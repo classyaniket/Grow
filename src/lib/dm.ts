@@ -131,6 +131,19 @@ async function logEvent(type: string, summary: string): Promise<void> {
   await repo.addDmEvent({ id: newId(), type, summary, created_at: nowIso() });
 }
 
+/**
+ * Return the link text configured for the flow that owns a DM entry. Used by the
+ * /api/r click tracker to validate redirect targets against the owner's own links.
+ */
+export async function getEntryFlowLinkText(entryId: string): Promise<string> {
+  if (!entryId) return "";
+  const repo = await getRepo();
+  const entry = await repo.getEntry(entryId);
+  if (!entry) return "";
+  const flow = await repo.getFlow(entry.flow_id);
+  return flow?.link_text || "";
+}
+
 // ---------- delivery steps (throw on failure) ----------
 
 async function deliverPrompt(entry: DmEntry, flow: DmFlow, via: { commentId?: string | null }): Promise<string> {

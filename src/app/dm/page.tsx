@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { AppShell, useApp } from "@/components/AppShell";
-import { Btn, Card, Empty, Field, Pill } from "@/components/ui";
+import { Btn, Card, Empty, Field, Pill, Skeleton } from "@/components/ui";
 import { fmtDateTime, STAGE_LABEL, timeAgo } from "@/lib/format";
 
 const TRIGGERS: { value: string; label: string }[] = [
@@ -180,7 +180,15 @@ export default function DmPage() {
         </Card>
       )}
 
-      {flows.length === 0 && !draft && <Card><Empty>No DM flows yet. Tap &quot;New flow&quot; to make one.</Empty></Card>}
+      {!state && (
+        <Card title="Loading flows">
+          <div className="stack">
+            <Skeleton style={{ height: 40 }} />
+            <Skeleton style={{ height: 40 }} />
+          </div>
+        </Card>
+      )}
+      {state && flows.length === 0 && !draft && <Card><Empty>No DM flows yet. Tap &quot;New flow&quot; to make one.</Empty></Card>}
 
       {flows.map((f: any) => {
         const st = stats.find((s: any) => s.flow_id === f.id) || { entered: 0, prompt_sent: 0, follow_confirmed: 0, got_link: 0, clicked: 0, failed: 0, auto_replied: 0, auto_reply_failed: 0 };

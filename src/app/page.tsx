@@ -1,7 +1,7 @@
 "use client";
 
 import { AppShell, useApp } from "@/components/AppShell";
-import { Btn, Card, Empty, Pill } from "@/components/ui";
+import { Btn, Card, Empty, Pill, Skeleton } from "@/components/ui";
 import { timeAgo, fmtDateTime, POST_STATUS_LABEL } from "@/lib/format";
 
 const HEALTH_TONE: Record<string, { pill: "" | "ok" | "warn" | "bad" | "info"; label: string }> = {
@@ -24,6 +24,22 @@ export default function HomePage() {
 
   return (
     <AppShell title="Creator Hub">
+      {!state && (
+        <>
+          <Card title="Is my automation working?">
+            <Skeleton style={{ height: 28, width: "40%", marginBottom: 12 }} />
+            <Skeleton style={{ height: 16, width: "90%", marginBottom: 8 }} />
+            <Skeleton style={{ height: 16, width: "75%", marginBottom: 8 }} />
+            <Skeleton style={{ height: 16, width: "60%" }} />
+          </Card>
+          <Card title="Next post">
+            <Skeleton style={{ height: 20, width: "50%", marginBottom: 10 }} />
+            <Skeleton style={{ height: 16, width: "80%" }} />
+          </Card>
+        </>
+      )}
+      {state && (
+        <>
       <Card
         title="Is my automation working?"
         right={<Btn small onClick={() => act("/api/tick", {}, "Scheduler tick finished.")} disabled={Boolean(busy)}>Run tick now</Btn>}
@@ -112,6 +128,8 @@ export default function HomePage() {
         ))}
         {(!state?.runs || state.runs.length === 0) && <Empty>No runs recorded yet.</Empty>}
       </Card>
+      </>
+      )}
     </AppShell>
   );
 }

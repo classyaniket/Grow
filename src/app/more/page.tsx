@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { AppShell, useApp } from "@/components/AppShell";
 import { Btn, Card, Empty, Field, Pill } from "@/components/ui";
 import { fmtDateTime, timeAgo } from "@/lib/format";
+import { MAX_ACCOUNTS_PER_PLATFORM } from "@/lib/types";
 
 const STATUS_TONE: Record<string, "" | "ok" | "warn" | "bad" | "info"> = { ok: "ok", error: "bad", skipped: "", running: "info" };
 
@@ -77,14 +78,14 @@ export default function MorePage() {
       </Card>
 
       <Card title={`Connections (${accounts.filter((a: any) => a.status === "connected").length} of 4 connected)`}>
-        <p className="hint" style={{ marginBottom: 8 }}>Up to 2 YouTube and 2 Instagram accounts. Each account has its own tokens, name and colour. Pick the account when you upload, schedule or make a DM flow.</p>
-        <h3>YouTube ({connectedOf(yt)} of 2 connected)</h3>
+        <p className="hint" style={{ marginBottom: 8 }}>Up to {MAX_ACCOUNTS_PER_PLATFORM} YouTube and {MAX_ACCOUNTS_PER_PLATFORM} Instagram accounts. Each account has its own tokens, name and colour. Pick the account when you upload, schedule or make a DM flow.</p>
+        <h3>YouTube ({connectedOf(yt)} of {MAX_ACCOUNTS_PER_PLATFORM} connected)</h3>
         {yt.length === 0 && <Empty>No YouTube account yet.</Empty>}
         {yt.map((c: any) => <AccRow key={c.id} c={c} act={act} busy={busy} />)}
         {connectedOf(yt) < 2 && <div className="row" style={{ marginTop: 8 }}><Btn small tone="primary" href="/api/connect/start?provider=youtube">Connect YouTube</Btn></div>}
 
         <div className="divider" />
-        <h3>Instagram ({connectedOf(ig)} of 2 connected)</h3>
+        <h3>Instagram ({connectedOf(ig)} of {MAX_ACCOUNTS_PER_PLATFORM} connected)</h3>
         <p className="hint" style={{ marginBottom: 6 }}>You need an Instagram Creator or Business account. DM flows and comment auto-replies belong to one Instagram account each.</p>
         {ig.length === 0 && <Empty>No Instagram account yet.</Empty>}
         {ig.map((c: any) => <AccRow key={c.id} c={c} act={act} busy={busy} />)}

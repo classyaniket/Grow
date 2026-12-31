@@ -97,7 +97,7 @@ function mockFlag(text: string): { action: "ok" | "spam" | "abuse"; reason: stri
   return { action: "ok", reason: "" };
 }
 
-async function hideOnPlatform(c: CommentRow, reason: string): Promise<void> {
+async function hideOnPlatform(c: CommentRow): Promise<void> {
   if (isMock()) return;
   if (!c.account_id) throw new Error("This comment has no Instagram account linked, so it cannot be hidden on Instagram.");
   if (c.platform === "instagram") {
@@ -161,7 +161,7 @@ export async function runModeration(trigger: string, limit = 40): Promise<{ ok: 
       const hit = settings.banned_words.find((w) => w && text.includes(w));
       if (hit) {
         try {
-          await hideOnPlatform(c, `Banned word: "${hit}"`);
+          await hideOnPlatform(c);
           await repo.updateComment(c.id, { hidden_at: nowIso(), hide_reason: `Banned word: "${hit}"`, moderated_at: nowIso() });
           await logEvent("moderation", `Hidden @${c.author}'s comment on ${c.video_id || "a post"}: banned word "${hit}".`);
           await repo.addRun({ id: newId(), kind: "comment:hide", trigger, ref_id: c.id, started_at: nowIso(), finished_at: nowIso(), status: "ok", message: `Hidden @${c.author}'s comment: banned word "${hit}".`, error: null });
@@ -199,7 +199,7 @@ export async function runModeration(trigger: string, limit = 40): Promise<{ ok: 
         }
         const reason = f.action === "abuse" ? `Gemini flagged abuse: ${f.reason}` : `Gemini flagged spam: ${f.reason}`;
         try {
-          await hideOnPlatform(c, reason);
+          await hideOnPlatform(c);
           await repo.updateComment(c.id, { hidden_at: nowIso(), hide_reason: reason, moderated_at: nowIso() });
           await logEvent("moderation", `Hidden @${c.author}'s comment on ${c.video_id || "a post"}: ${reason}`);
           await repo.addRun({ id: newId(), kind: "comment:hide", trigger, ref_id: c.id, started_at: nowIso(), finished_at: nowIso(), status: "ok", message: `Hidden @${c.author}'s comment: ${reason}`, error: null });

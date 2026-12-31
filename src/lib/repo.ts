@@ -1,5 +1,5 @@
 import type {
-  Account, AccountStat, CommentRow, DmEntry, DmEvent, DmFlow, DmMessage, Heartbeat, Post, Report,
+  Account, AccountStat, CommentRow, DmEntry, DmEvent, DmFlow, DmMessage, Heartbeat, Post, PostAttempt, Report,
   Run, UploadSession, Video, VideoStat,
 } from "./types";
 
@@ -25,6 +25,9 @@ export interface Repo {
   getPost(id: string): Promise<Post | null>;
   addPost(p: Post): Promise<void>;
   updatePost(id: string, patch: Partial<Post>): Promise<void>;
+  addPostAttempt(a: PostAttempt): Promise<void>;
+  finishPostAttempt(id: string, patch: Partial<PostAttempt>): Promise<void>;
+  listPostAttempts(postId: string, limit?: number): Promise<PostAttempt[]>;
   claimDuePosts(nowIso: string, limit: number): Promise<Post[]>;
   releaseStuckPosts(cutoffIso: string): Promise<number>;
 
@@ -42,7 +45,7 @@ export interface Repo {
   upsertVideoStat(s: VideoStat): Promise<void>;
   listVideoStats(opts?: { videoId?: string; platform?: string; accountId?: string; limit?: number }): Promise<VideoStat[]>;
   upsertAccountStat(s: AccountStat): Promise<void>;
-  listAccountStats(accountId?: string, limit?: number): Promise<AccountStat[]>;
+  listAccountStats(accountId?: string, limit?: number, platform?: string): Promise<AccountStat[]>;
 
   upsertComments(rows: CommentRow[]): Promise<number>;
   getComment(id: string): Promise<CommentRow | null>;

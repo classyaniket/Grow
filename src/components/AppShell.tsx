@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { useApp } from "./useApp";
+import { useTheme } from "./useTheme";
 
 const TABS = [
   { href: "/", label: "Home", ico: "◎" },
@@ -13,13 +14,29 @@ const TABS = [
   { href: "/more", label: "More", ico: "⋯" },
 ];
 
+function ThemeToggle() {
+  const { theme, toggle } = useTheme();
+  return (
+    <button
+      type="button"
+      className="theme-toggle"
+      onClick={toggle}
+      aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+      title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+    >
+      {theme === "dark" ? "☀" : "☾"}
+    </button>
+  );
+}
+
 export function AppShell({ title, children, plain }: { title: string; children: ReactNode; plain?: boolean }) {
   const path = usePathname();
-  if (plain) return <div className="shell"><div className="topbar"><div className="brand"><span className="dot" />{title}</div></div>{children}</div>;
+  if (plain) return <div className="shell"><div className="topbar"><div className="brand"><span className="dot" />{title}</div><ThemeToggle /></div>{children}</div>;
   return (
     <div className="shell">
       <header className="topbar">
         <div className="brand"><span className="dot" />{title}</div>
+        <ThemeToggle />
       </header>
       <AppBody>{children}</AppBody>
       <nav className="nav">

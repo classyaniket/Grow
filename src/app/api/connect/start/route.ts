@@ -5,7 +5,7 @@ import { getRepo } from "@/lib/repo";
 import { ytAuthUrl } from "@/lib/youtube";
 import { igAuthUrl } from "@/lib/instagram";
 import { defaultAccountName, nextAccountColor } from "@/lib/accounts";
-import { MAX_ACCOUNTS_PER_PLATFORM, type Account } from "@/lib/types";
+import type { Account } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -18,10 +18,6 @@ export async function GET(req: Request) {
   if (isMock()) {
     const repo = await getRepo();
     const accounts = await repo.listAccounts();
-    const connected = accounts.filter((a) => a.provider === provider && a.status === "connected");
-    if (connected.length >= MAX_ACCOUNTS_PER_PLATFORM) {
-      return Response.redirect(`${appUrl(req)}/more?connect_error=${encodeURIComponent(`You already have ${MAX_ACCOUNTS_PER_PLATFORM} connected ${provider === "youtube" ? "YouTube" : "Instagram"} accounts. Disconnect one first. Mock mode: no real account was added.`)}`, 302);
-    }
     const n = accounts.filter((a) => a.provider === provider).length + 1;
     const acc: Account = {
       id: `a_${provider === "youtube" ? "yt" : "ig"}_mock${n}_${Date.now().toString(36)}`, provider,
@@ -31,7 +27,12 @@ export async function GET(req: Request) {
       access_token_enc: "", refresh_token_enc: "", expires_at: null, scopes: "mock",
       status: "connected", detail: "Mock mode: no real account is connected.", connected_at: new Date().toISOString(),
     };
-    await repo.addAccount(acc);
+    // addAccount enforces the per-platform cap atomically; surface its error.
+    try {
+      await repo.addAccount(acc);
+    } catch (e) {
+      return Response.redirect(`${appUrl(req)}/more?connect_error=${encodeURIComponent(e instanceof Error ? e.message : "Could not add the account.")}`, 302);
+    }
     return Response.redirect(`${appUrl(req)}/more?mock_connected=${provider}`, 302);
   }
 
