@@ -22,8 +22,11 @@ export function middleware(req: NextRequest) {
 
 /**
  * Apply security headers to a response. A CSP that allows the app's own origin,
- * inline styles (Next.js injects style tags), and the CDN image host, while
- * blocking inline scripts and unsafe sources.
+ * inline styles (Next.js injects style tags) and the inline RSC bootstrap
+ * scripts Next.js emits (self.__next_f.push — these are dynamic payloads, so
+ * they cannot be covered by static hashes/nonces and 'unsafe-inline' is
+ * required for the App Router to hydrate), plus the CDN image host, while
+ * blocking all remote/unsafe script sources.
  */
 function withSecurityHeaders(res: NextResponse): NextResponse {
   res.headers.set("x-content-type-options", "nosniff");
@@ -31,7 +34,7 @@ function withSecurityHeaders(res: NextResponse): NextResponse {
   res.headers.set("referrer-policy", "strict-origin-when-cross-origin");
   res.headers.set(
     "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
   );
   res.headers.delete("x-powered-by");
   return res;

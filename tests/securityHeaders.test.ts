@@ -40,10 +40,19 @@ describe("middleware security headers", () => {
     expect(rp).not.toContain("unsafe-url");
   });
 
-  it("sets a Content-Security-Policy header", async () => {
+  it("sets a Content-Security-Policy header that blocks remote scripts but allows Next.js inline hydration scripts", async () => {
     const res = await callMiddleware("/");
     const csp = res.headers.get("content-security-policy");
     expect(csp).toBeTruthy();
+    // Default: everything from our own origin only.
+    expect(csp).toContain("default-src 'self'");
+    // Remote script sources must stay blocked, but inline scripts are required
+    // for the Next.js App Router RSC hydration payload (self.__next_f.push).
+    expect(csp).toContain("script-src 'self' 'unsafe-inline'");
+    // Unsafe remote sources must never be allowed.
+    expect(csp).not.toContain("unsafe-eval");
+    expect(csp).not.toContain("http:");
+    expect(csp).not.toContain("*");
   });
 
   it("does not set X-Powered-By", async () => {
